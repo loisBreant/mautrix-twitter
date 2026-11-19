@@ -32,7 +32,7 @@ var (
 
 var m = mxmain.BridgeMain{
 	Name:        "mautrix-twitter",
-	URL:         "https://github.com/mautrix/twitter",
+	URL:         "https://github.com/loisBreant/mautrix-twitter",
 	Description: "A Matrix-Twitter puppeting bridge.",
 	Version:     "26.09",
 	SemCalVer:   true,
