@@ -142,7 +142,7 @@ func (tc *TwitterClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 			replyMsgID = metaCopy.XChatClientMsgID
 		}
 
-		replyText, replyDisplayName, replyAttachments, ok := tc.fetchReplyPreviewContent(ctx, msg.Portal, msg.ReplyTo, conversationID, replySeqID, sendMode)
+		replyText, replyDisplayName, replyAttachments, ok := tc.fetchReplyPreviewContent(ctx, msg.Portal, msg.ReplyTo, content.RelatesTo, conversationID, replySeqID, sendMode)
 
 		// Get sender ID
 		var senderIDStr string
@@ -596,19 +596,48 @@ func (tc *TwitterClient) fetchReplyInfoFromMatrix(ctx context.Context, portal *b
 	return messageText, senderDisplayName, attachments, true
 }
 
-func (tc *TwitterClient) fetchReplyPreviewContent(ctx context.Context, portal *bridgev2.Portal, replyTo *database.Message, conversationID, replySeqID string, sendMode messageSendMode) (text string, displayName string, attachments []*payload.MessageAttachment, ok bool) {
+// replyQuoteText reads the quoted message's text a client put inside the
+// encrypted reply (m.relates_to.m.in_reply_to.com.beeper.quote), the field
+// mautrix-whatsapp reads before it falls back to GetEvent. It needs no access
+// to the quoted event, so it still works once the bridge has deleted the room
+// keys that decrypt it. The quote counts only when it is for replyTo itself.
+func replyQuoteText(relatesTo *event.RelatesTo, replyTo *database.Message) (string, bool) {
+	if replyTo == nil || replyTo.MXID == "" || relatesTo.GetReplyTo() != replyTo.MXID ||
+		len(relatesTo.InReplyTo.BeeperQuote) == 0 {
+		return "", false
+	}
+	var content event.MessageEventContent
+	if err := json.Unmarshal(relatesTo.InReplyTo.BeeperQuote, &content); err != nil {
+		return "", false
+	}
+	content.RemoveReplyFallback()
+	return content.Body, true
+}
+
+func (tc *TwitterClient) fetchReplyPreviewContent(ctx context.Context, portal *bridgev2.Portal, replyTo *database.Message, relatesTo *event.RelatesTo, conversationID, replySeqID string, sendMode messageSendMode) (text string, displayName string, attachments []*payload.MessageAttachment, ok bool) {
 	text, displayName, attachments, ok = tc.fetchReplyInfoFromMatrix(ctx, portal, replyTo)
-	if ok || sendMode == messageSendREST {
+	if ok {
 		return
 	}
-	original, err := tc.fetchOriginalXChatMessage(ctx, conversationID, replySeqID)
-	if err != nil {
+	if sendMode != messageSendREST {
+		original, err := tc.fetchOriginalXChatMessage(ctx, conversationID, replySeqID)
+		if err == nil {
+			return original.Text, displayName, original.OriginalAttachments, true
+		}
 		zerolog.Ctx(ctx).Debug().Err(err).
 			Str("reply_to_id", replySeqID).
 			Msg("Could not fetch XChat reply target content")
-		return
 	}
-	return original.Text, displayName, original.OriginalAttachments, true
+	// Last, the quote the client sent inside the encrypted reply: text only
+	// (no attachments), but readable once the bridge can no longer decrypt
+	// the quoted event.
+	if quoted, found := replyQuoteText(relatesTo, replyTo); found {
+		if displayName == "" && replyTo.SenderID != "" {
+			displayName = tc.getDisplayNameForUser(ctx, ParseUserID(replyTo.SenderID))
+		}
+		return quoted, displayName, nil, true
+	}
+	return
 }
 
 func findAttachmentsFromMatrixContent(rawContent json.RawMessage) []*payload.MessageAttachment {
