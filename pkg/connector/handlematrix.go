@@ -611,6 +611,9 @@ func replyQuoteText(relatesTo *event.RelatesTo, replyTo *database.Message) (stri
 		return "", false
 	}
 	content.RemoveReplyFallback()
+	if content.Body == "" {
+		return "", false
+	}
 	return content.Body, true
 }
 
